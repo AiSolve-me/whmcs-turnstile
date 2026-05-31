@@ -27,6 +27,27 @@ if (!defined('hybulaTurnstileEnabled')) {
     return;
 }
 
+// Guard against undefined user-config constants (prevents PHP notices/warnings when not present in configuration.php).
+// These provide safe defaults so the hook never references undefined constants.
+if (!defined('hybulaTurnstileExcludeLogin')) {
+    define('hybulaTurnstileExcludeLogin', false);
+}
+if (!defined('hybulaTurnstileLocations')) {
+    define('hybulaTurnstileLocations', []);
+}
+if (!defined('hybulaTurnstileSite')) {
+    define('hybulaTurnstileSite', '');
+}
+if (!defined('hybulaTurnstileTheme')) {
+    define('hybulaTurnstileTheme', 'auto');
+}
+if (!defined('hybulaTurnstileCredits')) {
+    define('hybulaTurnstileCredits', false);
+}
+if (!defined('hybulaTurnstileSecret')) {
+    define('hybulaTurnstileSecret', '');
+}
+
 // Security hardening (v1.1+): Configurable Cloudflare Turnstile endpoint, timeouts and retry policy.
 // All values have secure defaults. These can be overridden in configuration.php before the hook is loaded.
 // Reference: issues 6,8,9,12 from t_5cb30d09 review.
@@ -102,7 +123,7 @@ function hybulaTurnstileVerify(string $turnstileResponse, ?string $clientIp = nu
     $maxRetries     = defined('hybulaTurnstileMaxRetries') ? max(1, (int)hybulaTurnstileMaxRetries) : 3;
 
     $payload = json_encode([
-        'secret'   => hybulaTurnstileSecret,
+        'secret'   => defined('hybulaTurnstileSecret') ? hybulaTurnstileSecret : '',
         'response' => $turnstileResponse,
         'remoteip' => $clientIp,
     ], JSON_THROW_ON_ERROR);
@@ -192,10 +213,11 @@ if (! isset($_SESSION['adminid'])) {
                 ($pageFile == 'register' && in_array('register', hybulaTurnstileLocations)) ||
                 ($pageFile == 'contact' && in_array('contact', hybulaTurnstileLocations)) ||
                 ($pageFile == 'submitticket' && isset($_POST['subject']) && in_array('ticket', hybulaTurnstileLocations)) ||
-                ($pageFile == 'cart' && $_GET['a'] == 'checkout' && in_array('checkout', hybulaTurnstileLocations)) ||
+                ($pageFile == 'cart' && isset($_GET['a']) && $_GET['a'] === 'checkout' && in_array('checkout', hybulaTurnstileLocations)) ||
                 ($pageFile == 'index' && isset($_POST['email']) && in_array('reset', hybulaTurnstileLocations))
             )
         ) {
+            if (! hybulaTurnstileVerify(['cf-turnstile-response'])) {
                 unset($_SESSION['uid']);
                 if (function_exists('logActivity')) {
                     logActivity('Turnstile: Verification failed (fail-closed) for ' . hybulaGetClientIp());
@@ -205,6 +227,7 @@ if (! isset($_SESSION['adminid'])) {
                 header('Location: ' . $referer . $separator . 'turnstile_error=1');
                 exit;
             }
+            // Success: allow normal request processing to continue (no unset, no redirect, no exit)
         }
     }
 
@@ -218,7 +241,7 @@ if (! isset($_SESSION['adminid'])) {
             (in_array('register', hybulaTurnstileLocations) && $pageFile == 'register') ||
             (in_array('contact', hybulaTurnstileLocations) && $pageFile == 'contact') ||
             (in_array('ticket', hybulaTurnstileLocations) && $pageFile == 'submitticket') ||
-            (in_array('checkout', hybulaTurnstileLocations) && $pageFile == 'cart' && $_GET['a'] == 'checkout') ||
+            (in_array('checkout', hybulaTurnstileLocations) && $pageFile == 'cart' && isset($_GET['a']) && $_GET['a'] === 'checkout') ||
             (in_array('reset', hybulaTurnstileLocations) && $vars['pagetitle'] == $vars['LANG']['pwreset'])
         ) {
             return '<script>

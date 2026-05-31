@@ -1,79 +1,99 @@
 # WHMCS Turnstile Captcha
-Enables Cloudflare's [Turnstile](https://www.cloudflare.com/products/turnstile/) Captcha service in abandonware WHMCS. *This is currently a proof-of-concept, please report issues.*
 
-![](https://github.com/hybula/whmcs-turnstile/assets/8611981/a4a11d07-ecaa-4f98-b461-13534222fd35)
+Enables Cloudflare's [Turnstile](https://www.cloudflare.com/products/turnstile/) Captcha service in WHMCS via a hook. *This is a community-maintained fork; please report issues.*
 
 ### Introduction
-By default WHMCS offers two types of captchas, the built-in-easily-cracked GD based captcha and the easily-cracked-privacy-violating reCAPTCHA by Google.
-Because WHMCS fails to maintain their product, we developed this simple to use hook which enables Turnstile while completely bypassing WHMCS' logic.
 
-Please note that this implementation required some filthy JS query code to make it work, because WHMCS is a complete mess: in some pages they used HTML buttons for forms, on other pages they used input submits, with or without IDs, inside divs, without divs, no use of IDs. Meaning that there was no streamlined way to do this clean and proper. Here are some awkward examples:
-```HTML
-<input class="btn btn-lg btn-primary" type="submit" value="Register">
-<button id="login" type="submit" class="btn btn-primary">Login</button>
-<button type="submit" name="validatepromo" class="btn btn-block btn-default" value="Validate Code">Validate Code</button>
-<button type="submit" class="btn btn-primary">Send Message</button>
-<a href="/cart.php?a=checkout&amp;e=false" class="btn btn-success btn-lg btn-checkout disabled" id="checkout">Checkout</a>
-```
+By default WHMCS offers two types of captchas: the built-in GD-based captcha (easily bypassed) and reCAPTCHA by Google (privacy concerns, also bypassable). This hook adds Turnstile support by injecting the widget on supported pages and providing server-side verification.
+
+**Important:** Client-side Turnstile alone is insufficient. Server-side validation via `hybulaTurnstileVerify()` is **required** to prevent bypass.
 
 ### Features
-- Enables Turnstile captcha on login, register, checkout, ticket, contact pages.
-- Support for themes (auto/dark/light).
-- Ability to disable credits and have it fully white labeled.
-- Ability to exclude captcha when client is logged in.
+- Injects Turnstile captcha widget on: login, register, contact, ticket (submitticket), checkout (cart?a=checkout), password reset pages.
+- Theme support: auto / light / dark (via `hybulaTurnstileTheme`).
+- Optional credits link (via `hybulaTurnstileCredits`).
+- Optional exclusion when client is already logged in (`hybulaTurnstileExcludeLogin`).
+- Server-side verification helper: `hybulaTurnstileVerify(string $response, ?string $clientIp = null): bool`
+- Fail-closed behavior: verification failures trigger redirect + session cleanup.
+- Configurable Cloudflare endpoint, timeouts, and retry policy (with secure defaults).
+- Comprehensive failure logging via WHMCS `logActivity()`.
+- IP detection supporting common reverse proxies (CF-Connecting-IP, X-Real-IP, etc.).
+- Guarded constant definitions to prevent redefinition errors on WHMCS 9.0.2+.
+
+### Protected Pages (controlled by `hybulaTurnstileLocations`)
+The hook activates on these pages when the corresponding location is enabled:
+- `login` — index.php with username/password POST
+- `register` — register.php
+- `contact` — contact.php
+- `ticket` — submitticket.php (with subject POST)
+- `checkout` — cart.php?a=checkout
+- `reset` — index.php with email POST (password reset)
 
 ### Requirements
 - PHP 8.x (tested on 8.1.27)
-- WHMCS 8.x / 9.x (tested on 8.9.0 and 9.0.2 compatible)
+- WHMCS 8.x / 9.x (tested on 8.9.0 and 9.0.2)
 
 ### Installation
-1. Download the latest release and unzip it in the root of your WHMCS installation, make sure the hook file is placed in `includes/hooks`.
-2. Get your Turnstile Site Key and Secret Key from your Cloudflare dashboard.
-3. Edit and add the following settings in your `configuration.php` using the guarded `define()` pattern (prevents constant redefinition errors if the hook is loaded multiple times or under WHMCS 9.0.2+):
+1. Place `includes/hooks/hybula_turnstile.php` in your WHMCS root.
+2. Obtain Turnstile Site Key and Secret Key from Cloudflare dashboard.
+3. Add the following to `configuration.php` **before** the hook loads. Use the `if (!defined(...))` guard pattern:
+
 ```php
 if (!defined('hybulaTurnstileEnabled')) {
     define('hybulaTurnstileEnabled', true);
-    define('hybulaTurnstileCredits', true);
-    define('hybulaTurnstileExcludeLogin', true);
-    define('hybulaTurnstileSite', '');
-    define('hybulaTurnstileSecret', '');
-    define('hybulaTurnstileTheme', 'auto');
-    define('hybulaTurnstileError', 'Something went wrong with your captcha challenge!');
+    define('hybulaTurnstileSite', 'YOUR_SITE_KEY_HERE');
+    define('hybulaTurnstileSecret', 'YOUR_SECRET_KEY_HERE');
+    define('hybulaTurnstileTheme', 'auto');           // auto | light | dark
+    define('hybulaTurnstileCredits', true);           // show "Captcha integration by Hybula" link
+    define('hybulaTurnstileExcludeLogin', false);     // skip captcha for logged-in clients
     define('hybulaTurnstileLocations', ['login', 'register', 'checkout', 'ticket', 'contact', 'reset']);
+
+    // Optional hardening constants (have secure defaults)
+    define('hybulaTurnstileEndpoint', 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    define('hybulaTurnstileConnectTimeout', 10);
+    define('hybulaTurnstileTimeout', 30);
+    define('hybulaTurnstileMaxRetries', 3);
 }
 ```
-The hook includes an early return guard: if `hybulaTurnstileEnabled` is not defined, the hook exits gracefully without referencing any constants. This fixes critical constant redefinition issues (#24) identified in the code review (t_5cb30d09).
 
-Final notes: Due to some limitations, the captcha will **NOT** be shown when there is an active admin session. If you want to test it, open up your WHMCS in a private window.
+If `hybulaTurnstileEnabled` is not defined, the hook exits early without errors.
+
+**Note:** Captcha is hidden when an admin session is active. Test in a private/incognito window.
+
+### Server-Side Validation Requirement
+
+**Critical:** The JavaScript widget only provides client-side protection. To enforce the captcha you **must** ensure `hybulaTurnstileVerify()` is invoked on POST submissions.
+
+The hook attempts to auto-protect the listed pages by calling the verifier in the POST handler. However:
+
+- For custom forms or modified templates, you may need to manually integrate the verification call.
+- The function signature: `hybulaTurnstileVerify(string $turnstileResponse, ?string $clientIp = null): bool`
+- It returns `true` only on explicit Cloudflare `success=true`.
+- On failure it logs the attempt and returns `false` (fail-closed).
+
+Example manual usage in a custom handler:
+```php
+if (!hybulaTurnstileVerify($_POST['cf-turnstile-response'] ?? '')) {
+    // handle failure (redirect, error, etc.)
+}
+```
+
+### Security Warning — Captcha Bypass Risk
+
+**If `hybulaTurnstileVerify()` is never called (or the hook's page detection misses a form), the Turnstile challenge can be completely bypassed.** An attacker can submit forms directly without solving the captcha because there is no server-side enforcement.
+
+- Always verify that protected pages invoke the verification function.
+- Monitor `logActivity()` for verification failures.
+- The current implementation has no input sanitization on the token before verification (the caller comment assumes sanitization but none is performed in this hook).
+- Network errors, JSON failures, and explicit `success=false` are all treated as verification failure.
+
+Do not rely on this hook for high-security forms without additional review and testing of the verification path.
 
 ### Contribute
-Contributions are welcome in a form of a pull request (PR).
+Contributions welcome via pull request.
 
 ### Sponsored
-This project is developed and sponsored by [Hybula B.V.](https://www.hybula.com/)
-<p>
-  <a href="https://www.hybula.com/">
-    <img src="https://www.hybula.com/assets/hybula/logo/logo-primary.svg" height="40px">
-  </a>
-</p>
+Developed and sponsored by [Hybula B.V.](https://www.hybula.com/)
 
 ### License
-```Apache License, Version 2.0 and the Commons Clause Restriction```
-
-### Security Hardening (v1.1+)
-
-This release addresses the remaining items from the t_5cb30d09 code review (issues 6,8,9,12):
-
-- **Configurable endpoint, timeouts and retry policy** — The following constants can now be defined in `configuration.php` (with secure defaults):
-  ```php
-  define('hybulaTurnstileEndpoint', 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
-  define('hybulaTurnstileConnectTimeout', 10);
-  define('hybulaTurnstileTimeout', 30);
-  define('hybulaTurnstileMaxRetries', 3);
-  ```
-- **Comprehensive failure logging** — All verification failures (curl errors, JSON decode, non-success responses, invalid tokens) are logged via WHMCS `logActivity()` including client IP and attempt count.
-- **Input sanitization** — `$_POST['cf-turnstile-response']` is validated for length (50-2048) and character allow-list (`[A-Za-z0-9_-]`) before any processing.
-- **PHPDoc + security comments** — All security-critical functions have detailed PHPDoc and inline comments explaining fail-closed behavior, SSRF mitigations and retry logic.
-- **Fail-closed verification with retries** — The `hybulaTurnstileVerify()` helper only returns true on explicit `success=true` from Cloudflare. Network/JSON errors trigger retries (with backoff); explicit failure is terminal. SSL verification and redirect following disabled.
-
-No raw `$_POST` usage remains for the token; `JSON_THROW_ON_ERROR` is enforced.
+Apache License, Version 2.0 and the Commons Clause Restriction
