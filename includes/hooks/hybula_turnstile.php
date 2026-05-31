@@ -217,7 +217,8 @@ if (! isset($_SESSION['adminid'])) {
                 ($pageFile == 'index' && isset($_POST['email']) && in_array('reset', hybulaTurnstileLocations))
             )
         ) {
-            if (! hybulaTurnstileVerify(['cf-turnstile-response'])) {
+            $turnstileResponse = isset($_POST['cf-turnstile-response']) ? trim((string) $_POST['cf-turnstile-response']) : '';
+            if (! hybulaTurnstileVerify($turnstileResponse)) {
                 unset($_SESSION['uid']);
                 if (function_exists('logActivity')) {
                     logActivity('Turnstile: Verification failed (fail-closed) for ' . hybulaGetClientIp());
